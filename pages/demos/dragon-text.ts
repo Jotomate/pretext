@@ -37,29 +37,29 @@ type Joint = { x: number; y: number }
 
 type ArticulatedDragon = {
   body: Joint[]
-  leftWing: Joint[]
-  rightWing: Joint[]
-  leftArm: Joint[]
-  rightArm: Joint[]
-  leftLeg: Joint[]
-  rightLeg: Joint[]
+  leftForeLeg: Joint[]
+  rightForeLeg: Joint[]
+  leftHindLeg: Joint[]
+  rightHindLeg: Joint[]
 }
 
-// Dragon skeleton config
-const BODY_COUNT = 16
-const BODY_SEG = 16
-const WING_COUNT = 5
-const WING_SEG = 28
-const ARM_COUNT = 3
-const ARM_SEG = 14
-const LEG_COUNT = 3
-const LEG_SEG = 16
-const WING_ATTACH = 3   // body joint index
-const ARM_ATTACH = 4
-const LEG_ATTACH = 9
+// Dragon skeleton config — quadruped western dragon (no wings)
+// body = neck(6) + torso(10) + tail(12) = 28 joints
+const BODY_COUNT = 28
+const BODY_SEG = 14
+const FORELEG_COUNT = 4
+const FORELEG_SEG = 22
+const HINDLEG_COUNT = 4
+const HINDLEG_SEG = 26
+const FORELEG_ATTACH = 7 // just behind shoulders
+const HINDLEG_ATTACH = 14 // hip area
 
-// Body width profile (head→tail)
-const BODY_WIDTHS = [7, 9, 12, 15, 17, 18, 18, 17, 16, 14, 12, 10, 8, 6, 4, 2]
+// Body width profile (head→tail): neck(6) + torso(10) + tail(12)
+const BODY_WIDTHS = [
+  10, 8, 9, 10, 12, 14,                       // neck
+  16, 18, 22, 24, 24, 22, 20, 18, 16, 14,     // torso
+  12, 10, 8, 7, 6, 5, 4, 3, 3, 2, 2, 1,       // tail
+]
 
 // --- Pretext text ---
 
@@ -180,6 +180,55 @@ function limbAnchor(body: Joint[], index: number, side: number, offset: number):
   }
 }
 
+// --- Foot / gait system ---
+
+type FootState = {
+  x: number
+  y: number
+  fromX: number
+  fromY: number
+  toX: number
+  toY: number
+  stepping: boolean
+  stepT: number
+}
+
+function initFoot(): FootState {
+  return { x: 0, y: 0, fromX: 0, fromY: 0, toX: 0, toY: 0, stepping: false, stepT: 0 }
+}
+
+// 0=leftFore, 1=rightFore, 2=leftHind, 3=rightHind
+const feet: FootState[] = [initFoot(), initFoot(), initFoot(), initFoot()]
+let feetInitialized = false
+
+const STEP_HEIGHT = 20
+const STEP_SPEED = 7
+// Trot gait: diagonal pairs step together
+const GAIT_PAIR_A: readonly number[] = [0, 3] // leftFore + rightHind
+const GAIT_PAIR_B: readonly number[] = [1, 2] // rightFore + leftHind
+
+function solveLegIK(joints: Joint[], ax: number, ay: number, fx: number, fy: number, segLen: number): void {
+  const n = joints.length
+
+  // Backward pass: anchor at foot, solve toward shoulder
+  joints[n - 1]!.x = fx
+  joints[n - 1]!.y = fy
+  for (let i = n - 2; i >= 0; i--) {
+    const next = joints[i + 1]!
+    const curr = joints[i]!
+    const dx = curr.x - next.x
+    const dy = curr.y - next.y
+    const d = Math.sqrt(dx * dx + dy * dy)
+    if (d > 0.01) {
+      curr.x = next.x + (dx / d) * segLen
+      curr.y = next.y + (dy / d) * segLen
+    }
+  }
+
+  // Forward pass: anchor at shoulder
+  followChain(joints, ax, ay, segLen)
+}
+
 // --- Init dragon ---
 
 const pointer = { x: -Infinity, y: -Infinity }
@@ -188,12 +237,10 @@ const root = document.documentElement
 function initArticulatedDragon(cx: number, cy: number): ArticulatedDragon {
   return {
     body: makeChain(BODY_COUNT, cx, cy),
-    leftWing: makeChain(WING_COUNT, cx, cy),
-    rightWing: makeChain(WING_COUNT, cx, cy),
-    leftArm: makeChain(ARM_COUNT, cx, cy),
-    rightArm: makeChain(ARM_COUNT, cx, cy),
-    leftLeg: makeChain(LEG_COUNT, cx, cy),
-    rightLeg: makeChain(LEG_COUNT, cx, cy),
+    leftForeLeg: makeChain(FORELEG_COUNT, cx, cy),
+    rightForeLeg: makeChain(FORELEG_COUNT, cx, cy),
+    leftHindLeg: makeChain(HINDLEG_COUNT, cx, cy),
+    rightHindLeg: makeChain(HINDLEG_COUNT, cx, cy),
   }
 }
 
@@ -201,22 +248,22 @@ let dragon = initArticulatedDragon(root.clientWidth * 0.5, root.clientHeight * 0
 let headVx = 0
 let headVy = 0
 
-function updateArticulatedDragon(dragon: ArticulatedDragon, dt: number, time: number): void {
+function updateArticulatedDragon(dragon: ArticulatedDragon, dt: number, _time: number): void {
   const head = dragon.body[0]!
 
-  // head follows cursor with spring physics
+  // head follows cursor with spring physics (slower for larger dragon)
   const dx = pointer.x - head.x
   const dy = pointer.y - head.y
   const dist = Math.sqrt(dx * dx + dy * dy)
   if (dist > 1) {
-    const force = 350
+    const force = 280
     headVx += (dx / dist) * force * dt
     headVy += (dy / dist) * force * dt
   }
-  headVx *= 0.94
-  headVy *= 0.94
+  headVx *= 0.93
+  headVy *= 0.93
   const speed = Math.sqrt(headVx * headVx + headVy * headVy)
-  const maxSpeed = 500
+  const maxSpeed = 420
   if (speed > maxSpeed) { headVx *= maxSpeed / speed; headVy *= maxSpeed / speed }
 
   head.x += headVx * dt
@@ -225,40 +272,101 @@ function updateArticulatedDragon(dragon: ArticulatedDragon, dt: number, time: nu
   // body chain follows head
   followChain(dragon.body, head.x, head.y, BODY_SEG)
 
-  // wing flap based on speed + time
-  const flapPhase = time * 4 + Math.sin(time * 2.5) * 0.5
-  const flapAmount = 12 + Math.min(speed * 0.08, 20)
+  // --- Quadruped gait system ---
+  const legConfigs = [
+    { attach: FORELEG_ATTACH, side: -1, segLen: FORELEG_SEG, joints: dragon.leftForeLeg },
+    { attach: FORELEG_ATTACH, side: 1, segLen: FORELEG_SEG, joints: dragon.rightForeLeg },
+    { attach: HINDLEG_ATTACH, side: -1, segLen: HINDLEG_SEG, joints: dragon.leftHindLeg },
+    { attach: HINDLEG_ATTACH, side: 1, segLen: HINDLEG_SEG, joints: dragon.rightHindLeg },
+  ]
 
-  // left wing
-  const lw = limbAnchor(dragon.body, WING_ATTACH, -1, BODY_WIDTHS[WING_ATTACH]!)
-  const lwBaseX = lw.x + Math.cos(lw.angle - Math.PI * 0.6) * 10
-  const lwBaseY = lw.y + Math.sin(lw.angle - Math.PI * 0.6) * 10 - Math.sin(flapPhase) * flapAmount
-  followChain(dragon.leftWing, lwBaseX, lwBaseY, WING_SEG)
+  // Initialize feet positions on first frame
+  if (!feetInitialized) {
+    for (let i = 0; i < 4; i++) {
+      const cfg = legConfigs[i]!
+      const anchor = limbAnchor(dragon.body, cfg.attach, cfg.side, BODY_WIDTHS[cfg.attach]!)
+      const reach = cfg.segLen * (cfg.joints.length - 1)
+      const foot = feet[i]!
+      foot.x = anchor.x
+      foot.y = anchor.y + reach * 0.8
+      foot.fromX = foot.x
+      foot.fromY = foot.y
+      foot.toX = foot.x
+      foot.toY = foot.y
+    }
+    feetInitialized = true
+  }
 
-  // right wing
-  const rw = limbAnchor(dragon.body, WING_ATTACH, 1, BODY_WIDTHS[WING_ATTACH]!)
-  const rwBaseX = rw.x + Math.cos(rw.angle + Math.PI * 0.6) * 10
-  const rwBaseY = rw.y + Math.sin(rw.angle + Math.PI * 0.6) * 10 - Math.sin(flapPhase + Math.PI) * flapAmount
-  followChain(dragon.rightWing, rwBaseX, rwBaseY, WING_SEG)
+  // Movement direction for anticipatory stepping
+  const moveVx = speed > 5 ? headVx / speed : 0
 
-  // arms
-  const la = limbAnchor(dragon.body, ARM_ATTACH, -1, BODY_WIDTHS[ARM_ATTACH]!)
-  followChain(dragon.leftArm, la.x, la.y, ARM_SEG)
-  // gravity on arms
-  for (let i = 1; i < dragon.leftArm.length; i++) dragon.leftArm[i]!.y += 30 * dt
+  for (let i = 0; i < 4; i++) {
+    const cfg = legConfigs[i]!
+    const anchor = limbAnchor(dragon.body, cfg.attach, cfg.side, BODY_WIDTHS[cfg.attach]!)
+    const reach = cfg.segLen * (cfg.joints.length - 1)
+    const foot = feet[i]!
 
-  const ra = limbAnchor(dragon.body, ARM_ATTACH, 1, BODY_WIDTHS[ARM_ATTACH]!)
-  followChain(dragon.rightArm, ra.x, ra.y, ARM_SEG)
-  for (let i = 1; i < dragon.rightArm.length; i++) dragon.rightArm[i]!.y += 30 * dt
+    // Ideal foot rest position: below attachment, slightly ahead
+    const restX = anchor.x + moveVx * cfg.segLen * 0.5
+    const restY = anchor.y + reach * 0.8
 
-  // legs
-  const ll = limbAnchor(dragon.body, LEG_ATTACH, -1, BODY_WIDTHS[LEG_ATTACH]!)
-  followChain(dragon.leftLeg, ll.x, ll.y, LEG_SEG)
-  for (let i = 1; i < dragon.leftLeg.length; i++) dragon.leftLeg[i]!.y += 50 * dt
+    if (foot.stepping) {
+      // Animate step with arc
+      foot.stepT += dt * STEP_SPEED
+      if (foot.stepT >= 1) {
+        foot.stepT = 1
+        foot.stepping = false
+        foot.x = foot.toX
+        foot.y = foot.toY
+      } else {
+        const t = foot.stepT
+        const smooth = t * t * (3 - 2 * t) // smoothstep
+        foot.x = foot.fromX + (foot.toX - foot.fromX) * smooth
+        foot.y = foot.fromY + (foot.toY - foot.fromY) * smooth - Math.sin(t * Math.PI) * STEP_HEIGHT
+      }
+    } else {
+      // Check if step needed
+      const fdx = restX - foot.x
+      const fdy = restY - foot.y
+      const footDist = Math.sqrt(fdx * fdx + fdy * fdy)
+      const threshold = cfg.segLen * 1.5
 
-  const rl = limbAnchor(dragon.body, LEG_ATTACH, 1, BODY_WIDTHS[LEG_ATTACH]!)
-  followChain(dragon.rightLeg, rl.x, rl.y, LEG_SEG)
-  for (let i = 1; i < dragon.rightLeg.length; i++) dragon.rightLeg[i]!.y += 50 * dt
+      if (footDist > threshold) {
+        // Gait coordination: only step if the OTHER diagonal pair is not stepping
+        const myPair = GAIT_PAIR_A.includes(i) ? GAIT_PAIR_A : GAIT_PAIR_B
+        const otherPair = GAIT_PAIR_A.includes(i) ? GAIT_PAIR_B : GAIT_PAIR_A
+        const otherBusy = feet[otherPair[0]!]!.stepping || feet[otherPair[1]!]!.stepping
+
+        if (!otherBusy) {
+          // Start stepping this foot
+          foot.stepping = true
+          foot.stepT = 0
+          foot.fromX = foot.x
+          foot.fromY = foot.y
+          foot.toX = restX + moveVx * cfg.segLen * 0.8
+          foot.toY = restY
+
+          // Also trigger diagonal partner
+          const partnerIdx = myPair[0] === i ? myPair[1]! : myPair[0]!
+          const pFoot = feet[partnerIdx]!
+          if (!pFoot.stepping) {
+            const pCfg = legConfigs[partnerIdx]!
+            const pAnchor = limbAnchor(dragon.body, pCfg.attach, pCfg.side, BODY_WIDTHS[pCfg.attach]!)
+            const pReach = pCfg.segLen * (pCfg.joints.length - 1)
+            pFoot.stepping = true
+            pFoot.stepT = 0
+            pFoot.fromX = pFoot.x
+            pFoot.fromY = pFoot.y
+            pFoot.toX = pAnchor.x + moveVx * pCfg.segLen * 1.3
+            pFoot.toY = pAnchor.y + pReach * 0.8
+          }
+        }
+      }
+    }
+
+    // Solve leg IK: shoulder → foot
+    solveLegIK(cfg.joints, anchor.x, anchor.y, foot.x, foot.y, cfg.segLen)
+  }
 }
 
 // --- Obstacle from dragon body ---
@@ -295,6 +403,127 @@ function getDragonObstacle(dragon: ArticulatedDragon): BandObstacle {
   }
 }
 
+// --- Fire breath ---
+
+type FireParticle = {
+  x: number
+  y: number
+  vx: number
+  vy: number
+  life: number
+  size: number
+}
+
+let breathing = false
+const fireParticles: FireParticle[] = []
+
+function updateFireBreath(dragon: ArticulatedDragon, dt: number): void {
+  const head = dragon.body[0]!
+  const neck = dragon.body[1]!
+  const forwardAngle = Math.atan2(head.y - neck.y, head.x - neck.x)
+  const snoutX = head.x + 28 * Math.cos(forwardAngle)
+  const snoutY = head.y + 28 * Math.sin(forwardAngle)
+
+  if (breathing) {
+    // Spawn fire particles from snout
+    for (let i = 0; i < 6; i++) {
+      const spread = (Math.random() - 0.5) * 0.7
+      const angle = forwardAngle + spread
+      const spd = 180 + Math.random() * 280
+      fireParticles.push({
+        x: snoutX + (Math.random() - 0.5) * 6,
+        y: snoutY + (Math.random() - 0.5) * 6,
+        vx: Math.cos(angle) * spd,
+        vy: Math.sin(angle) * spd,
+        life: 0.4 + Math.random() * 0.5,
+        size: 3 + Math.random() * 5,
+      })
+    }
+  }
+
+  // Update existing particles
+  for (let i = fireParticles.length - 1; i >= 0; i--) {
+    const p = fireParticles[i]!
+    p.x += p.vx * dt
+    p.y += p.vy * dt
+    p.vy -= 50 * dt  // fire rises
+    p.vx *= 0.96
+    p.vy *= 0.96
+    p.life -= dt
+    p.size += 18 * dt
+    if (p.life <= 0) {
+      fireParticles.splice(i, 1)
+    }
+  }
+}
+
+// --- Fire–text collision ---
+
+const burningSpans = new Map<HTMLSpanElement, number>()
+const BURN_DURATION = 0.2
+
+function checkFireTextCollision(time: number): void {
+  if (fireParticles.length === 0 || !committedTextProjection) return
+  const lines = committedTextProjection.bodyLines
+  for (const p of fireParticles) {
+    for (let i = 0; i < lines.length; i++) {
+      const el = textLinePool[i]
+      if (!el || burningSpans.has(el)) continue
+      const line = lines[i]!
+      if (
+        p.x >= line.x && p.x <= line.x + line.width &&
+        p.y >= line.y && p.y <= line.y + BODY_LINE_HEIGHT
+      ) {
+        burningSpans.set(el, time)
+        el.style.color = '#e03020'
+      }
+    }
+  }
+  // revert expired
+  for (const [el, t0] of burningSpans) {
+    if (time - t0 >= BURN_DURATION) {
+      burningSpans.delete(el)
+      el.style.color = ''
+    }
+  }
+}
+
+function drawFireBreath(ctx: CanvasRenderingContext2D): void {
+  if (fireParticles.length === 0) return
+  const prev = ctx.globalCompositeOperation
+  ctx.globalCompositeOperation = 'lighter'
+
+  for (const p of fireParticles) {
+    const t = p.life
+    const r = p.size
+    const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r)
+
+    if (t > 0.6) {
+      // bright core: white-yellow
+      grad.addColorStop(0, `rgba(255, 255, 220, ${t * 0.9})`)
+      grad.addColorStop(0.4, `rgba(255, 200, 60, ${t * 0.7})`)
+      grad.addColorStop(1, `rgba(255, 100, 20, 0)`)
+    } else if (t > 0.3) {
+      // mid: orange-red
+      grad.addColorStop(0, `rgba(255, 140, 30, ${t * 0.8})`)
+      grad.addColorStop(0.5, `rgba(220, 50, 10, ${t * 0.5})`)
+      grad.addColorStop(1, `rgba(150, 20, 0, 0)`)
+    } else {
+      // dying: dark red smoke
+      grad.addColorStop(0, `rgba(180, 30, 5, ${t * 0.6})`)
+      grad.addColorStop(0.5, `rgba(80, 10, 0, ${t * 0.3})`)
+      grad.addColorStop(1, `rgba(40, 5, 0, 0)`)
+    }
+
+    ctx.beginPath()
+    ctx.arc(p.x, p.y, r, 0, Math.PI * 2)
+    ctx.fillStyle = grad
+    ctx.fill()
+  }
+
+  ctx.globalCompositeOperation = prev
+}
+
 // --- Drawing ---
 
 function drawDragon(ctx: CanvasRenderingContext2D, dragon: ArticulatedDragon, dpr: number, time: number): void {
@@ -302,6 +531,14 @@ function drawDragon(ctx: CanvasRenderingContext2D, dragon: ArticulatedDragon, dp
   ctx.scale(dpr, dpr)
 
   const speed = Math.sqrt(headVx * headVx + headVy * headVy)
+
+  // --- z-order: far limbs → body → near limbs → head ---
+
+  // far-side legs (drawn behind body)
+  drawDigitigradeLeg(ctx, dragon.rightForeLeg, 8, '#222233')
+  drawDigitigradeLeg(ctx, dragon.rightHindLeg, 10, '#222233')
+  drawClaw(ctx, dragon.rightForeLeg, 10)
+  drawClaw(ctx, dragon.rightHindLeg, 12)
 
   // body
   ctx.lineCap = 'round'
@@ -313,45 +550,33 @@ function drawDragon(ctx: CanvasRenderingContext2D, dragon: ArticulatedDragon, dp
     ctx.beginPath()
     ctx.moveTo(a.x, a.y)
     ctx.lineTo(b.x, b.y)
-    ctx.strokeStyle = i < 3 ? '#a01818' : '#8b1a1a'
+    // neck is slightly lighter, torso darkest, tail fades
+    ctx.strokeStyle = i < 6 ? '#2e2e40' : '#2a2a3a'
     ctx.lineWidth = w
     ctx.stroke()
   }
 
-  // body highlight
+  // body highlight (dorsal ridge)
   for (let i = 0; i < dragon.body.length - 1; i++) {
     const a = dragon.body[i]!
     const b = dragon.body[i + 1]!
-    const w = BODY_WIDTHS[i]! * 0.8
+    const w = BODY_WIDTHS[i]! * 0.6
     ctx.beginPath()
     ctx.moveTo(a.x, a.y)
     ctx.lineTo(b.x, b.y)
-    ctx.strokeStyle = 'rgba(200, 60, 60, 0.3)'
+    ctx.strokeStyle = 'rgba(80, 80, 110, 0.25)'
     ctx.lineWidth = w
     ctx.stroke()
   }
 
-  // wing membrane
-  drawWingMembrane(ctx, dragon.body, WING_ATTACH, dragon.leftWing, 'rgba(139, 26, 26, 0.2)', 'rgba(180, 40, 40, 0.15)')
-  drawWingMembrane(ctx, dragon.body, WING_ATTACH, dragon.rightWing, 'rgba(139, 26, 26, 0.2)', 'rgba(180, 40, 40, 0.15)')
+  // dorsal spines along the back
+  drawDorsalSpines(ctx, dragon.body, time)
 
-  // wing bones
-  drawLimb(ctx, dragon.leftWing, 3, '#8b1a1a')
-  drawLimb(ctx, dragon.rightWing, 3, '#8b1a1a')
-
-  // arms
-  drawLimb(ctx, dragon.leftArm, 3, '#7a1515')
-  drawLimb(ctx, dragon.rightArm, 3, '#7a1515')
-
-  // legs
-  drawLimb(ctx, dragon.leftLeg, 4, '#7a1515')
-  drawLimb(ctx, dragon.rightLeg, 4, '#7a1515')
-
-  // claws on limb tips
-  drawClaw(ctx, dragon.leftArm)
-  drawClaw(ctx, dragon.rightArm)
-  drawClaw(ctx, dragon.leftLeg)
-  drawClaw(ctx, dragon.rightLeg)
+  // near-side legs (drawn on top of body)
+  drawDigitigradeLeg(ctx, dragon.leftForeLeg, 8, '#2e2e40')
+  drawDigitigradeLeg(ctx, dragon.leftHindLeg, 10, '#2e2e40')
+  drawClaw(ctx, dragon.leftForeLeg, 10)
+  drawClaw(ctx, dragon.leftHindLeg, 12)
 
   // head
   const head = dragon.body[0]!
@@ -359,115 +584,157 @@ function drawDragon(ctx: CanvasRenderingContext2D, dragon: ArticulatedDragon, dp
   const headAngle = Math.atan2(head.y - neck.y, head.x - neck.x) + Math.PI
   drawHead(ctx, head, headAngle, speed, time)
 
+  // fire breath (drawn on top of everything)
+  drawFireBreath(ctx)
+
   ctx.restore()
 }
 
-function drawWingMembrane(
-  ctx: CanvasRenderingContext2D,
-  body: Joint[],
-  attachIdx: number,
-  wing: Joint[],
-  fillColor: string,
-  strokeColor: string,
-): void {
-  if (wing.length < 2) return
-  const base = body[attachIdx]!
-  ctx.beginPath()
-  ctx.moveTo(base.x, base.y)
-  for (let i = 0; i < wing.length; i++) {
-    ctx.lineTo(wing[i]!.x, wing[i]!.y)
-  }
-  // connect back through body
-  const endIdx = Math.min(attachIdx + 3, body.length - 1)
-  for (let i = endIdx; i >= attachIdx; i--) {
-    ctx.lineTo(body[i]!.x, body[i]!.y)
-  }
-  ctx.closePath()
-  ctx.fillStyle = fillColor
-  ctx.fill()
-  ctx.strokeStyle = strokeColor
-  ctx.lineWidth = 1
-  ctx.stroke()
-}
-
-function drawLimb(ctx: CanvasRenderingContext2D, joints: Joint[], width: number, color: string): void {
+function drawDigitigradeLeg(ctx: CanvasRenderingContext2D, joints: Joint[], baseWidth: number, color: string): void {
   if (joints.length < 2) return
-  ctx.beginPath()
-  ctx.moveTo(joints[0]!.x, joints[0]!.y)
-  for (let i = 1; i < joints.length; i++) {
-    ctx.lineTo(joints[i]!.x, joints[i]!.y)
-  }
-  ctx.strokeStyle = color
-  ctx.lineWidth = width
+  // draw segments with tapering width
+  const widths = [baseWidth, baseWidth * 0.7, baseWidth * 0.5, baseWidth * 0.3]
   ctx.lineCap = 'round'
-  ctx.stroke()
+  for (let i = 0; i < joints.length - 1; i++) {
+    const a = joints[i]!
+    const b = joints[i + 1]!
+    ctx.beginPath()
+    ctx.moveTo(a.x, a.y)
+    ctx.lineTo(b.x, b.y)
+    ctx.strokeStyle = color
+    ctx.lineWidth = widths[i] ?? 2
+    ctx.stroke()
+  }
 
-  // joint dots
+  // joint knobs
   for (let i = 1; i < joints.length - 1; i++) {
     ctx.beginPath()
-    ctx.arc(joints[i]!.x, joints[i]!.y, width * 0.7, 0, Math.PI * 2)
-    ctx.fillStyle = color
+    ctx.arc(joints[i]!.x, joints[i]!.y, (widths[i] ?? 2) * 0.6, 0, Math.PI * 2)
+    ctx.fillStyle = '#3a3a4e'
     ctx.fill()
   }
 }
 
-function drawClaw(ctx: CanvasRenderingContext2D, joints: Joint[]): void {
+function drawClaw(ctx: CanvasRenderingContext2D, joints: Joint[], clawLen: number): void {
   if (joints.length < 2) return
   const tip = joints[joints.length - 1]!
   const prev = joints[joints.length - 2]!
   const angle = Math.atan2(tip.y - prev.y, tip.x - prev.x)
-  const clawLen = 6
+  // 3 claw tines
   for (let i = -1; i <= 1; i++) {
-    const a = angle + i * 0.4
+    const a = angle + i * 0.35
     ctx.beginPath()
     ctx.moveTo(tip.x, tip.y)
     ctx.lineTo(tip.x + Math.cos(a) * clawLen, tip.y + Math.sin(a) * clawLen)
-    ctx.strokeStyle = '#5a0a0a'
+    ctx.strokeStyle = '#0d0d14'
     ctx.lineWidth = 1.5
     ctx.stroke()
   }
 }
 
-function drawHead(ctx: CanvasRenderingContext2D, head: Joint, angle: number, speed: number, time: number): void {
+function drawDorsalSpines(ctx: CanvasRenderingContext2D, body: Joint[], _time: number): void {
+  // spines along neck and upper torso (joints 1-12)
+  for (let i = 1; i < 13; i++) {
+    const curr = body[i]!
+    const next = body[Math.min(i + 1, body.length - 1)]!
+    const prev = body[Math.max(i - 1, 0)]!
+    const dx = next.x - prev.x
+    const dy = next.y - prev.y
+    const len = Math.sqrt(dx * dx + dy * dy)
+    if (len < 0.01) continue
+    const nx = -dy / len
+    const ny = dx / len
+    // spine height varies: taller on neck, shorter on torso
+    const spineH = i < 6 ? 8 + (6 - i) * 1.5 : 6 - (i - 6) * 0.4
+    if (spineH <= 0) continue
+    ctx.beginPath()
+    ctx.moveTo(curr.x + nx * BODY_WIDTHS[i]!, curr.y + ny * BODY_WIDTHS[i]!)
+    ctx.lineTo(curr.x + nx * (BODY_WIDTHS[i]! + spineH), curr.y + ny * (BODY_WIDTHS[i]! + spineH))
+    ctx.strokeStyle = '#1a1a28'
+    ctx.lineWidth = 1.5
+    ctx.stroke()
+  }
+}
+
+function drawHead(ctx: CanvasRenderingContext2D, head: Joint, angle: number, _speed: number, time: number): void {
   ctx.save()
   ctx.translate(head.x, head.y)
   ctx.rotate(angle)
 
-  // skull shape
+  // elongated skull
   ctx.beginPath()
-  ctx.ellipse(0, 0, 14, 10, 0, 0, Math.PI * 2)
-  ctx.fillStyle = '#a01818'
+  ctx.ellipse(0, 0, 18, 11, 0, 0, Math.PI * 2)
+  ctx.fillStyle = '#2e2e40'
   ctx.fill()
 
-  // snout
+  // snout (longer, more angular)
   ctx.beginPath()
-  ctx.ellipse(-10, 0, 8, 6, 0, 0, Math.PI * 2)
-  ctx.fillStyle = '#8b1a1a'
+  ctx.moveTo(-18, -5)
+  ctx.lineTo(-28, -2)
+  ctx.lineTo(-28, 2)
+  ctx.lineTo(-18, 5)
+  ctx.closePath()
+  ctx.fillStyle = '#2a2a3a'
   ctx.fill()
 
-  // horns
+  // jaw line
+  ctx.beginPath()
+  ctx.moveTo(-10, 6)
+  ctx.lineTo(-26, 2)
+  ctx.strokeStyle = '#1a1a28'
+  ctx.lineWidth = 1
+  ctx.stroke()
+
+  // nostrils
   for (const side of [-1, 1]) {
     ctx.beginPath()
-    ctx.moveTo(6, side * 6)
-    ctx.lineTo(14, side * 14)
-    ctx.lineTo(10, side * 8)
-    ctx.closePath()
-    ctx.fillStyle = '#5a0a0a'
+    ctx.arc(-25, side * 2, 1, 0, Math.PI * 2)
+    ctx.fillStyle = '#1a1a28'
     ctx.fill()
   }
 
-  // eyes
-  const eyeGlow = 0.7 + Math.sin(time * 3) * 0.3
+  // large backward-curving horns
   for (const side of [-1, 1]) {
     ctx.beginPath()
-    ctx.arc(-2, side * 5, 2.5, 0, Math.PI * 2)
-    ctx.fillStyle = `rgba(255, 200, 50, ${eyeGlow})`
+    ctx.moveTo(8, side * 8)
+    ctx.quadraticCurveTo(20, side * 10, 24, side * 20)
+    ctx.quadraticCurveTo(22, side * 16, 18, side * 12)
+    ctx.lineTo(8, side * 8)
+    ctx.closePath()
+    ctx.fillStyle = '#0d0d14'
+    ctx.fill()
+  }
+
+  // small ear/horn nubs
+  for (const side of [-1, 1]) {
+    ctx.beginPath()
+    ctx.moveTo(4, side * 9)
+    ctx.lineTo(2, side * 14)
+    ctx.lineTo(6, side * 10)
+    ctx.closePath()
+    ctx.fillStyle = '#1a1a28'
+    ctx.fill()
+  }
+
+  // eyes — amber glow
+  const eyeGlow = 0.7 + Math.sin(time * 3) * 0.3
+  for (const side of [-1, 1]) {
+    // eye socket shadow
+    ctx.beginPath()
+    ctx.ellipse(-6, side * 5.5, 3.5, 2.5, 0, 0, Math.PI * 2)
+    ctx.fillStyle = '#0d0d14'
     ctx.fill()
 
-    // pupil
+    // iris
     ctx.beginPath()
-    ctx.arc(-2, side * 5, 1, 0, Math.PI * 2)
-    ctx.fillStyle = '#1a0000'
+    ctx.ellipse(-6, side * 5.5, 2.5, 2, 0, 0, Math.PI * 2)
+    ctx.fillStyle = `rgba(255, 180, 40, ${eyeGlow})`
+    ctx.fill()
+
+    // slit pupil
+    ctx.beginPath()
+    ctx.ellipse(-6, side * 5.5, 0.8, 1.8, 0, 0, Math.PI * 2)
+    ctx.fillStyle = '#0a0008'
     ctx.fill()
   }
 
@@ -624,6 +891,8 @@ function render(now: number): boolean {
 
   // update dragon
   updateArticulatedDragon(dragon, dt, animationTime)
+  updateFireBreath(dragon, dt)
+  checkFireTextCollision(animationTime)
 
   // draw dragon
   drawDragon(ctx, dragon, dpr, animationTime)
@@ -687,6 +956,14 @@ document.addEventListener('touchmove', event => {
     scheduleRender()
   }
 }, { passive: true })
+
+// fire breath on click / long press
+document.addEventListener('mousedown', event => {
+  if (event.button === 0) { breathing = true; scheduleRender() }
+})
+document.addEventListener('mouseup', () => { breathing = false })
+document.addEventListener('touchstart', () => { breathing = true; scheduleRender() }, { passive: true })
+document.addEventListener('touchend', () => { breathing = false })
 
 // --- Font selector ---
 
